@@ -15,3 +15,6 @@ Thumbs.db
 
 # 临时断点文件
 *.partial.jsonl
+
+# 超大体积教材 PDF（约 85MB，不提交到仓库，本地放置即可）
+data/repository/习思想教材.pdf
