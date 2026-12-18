@@ -1,0 +1,17 @@
+# 本地环境与密钥
+.env
+*.env
+qwen1.env
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# 系统与编辑器文件
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# 临时断点文件
+*.partial.jsonl

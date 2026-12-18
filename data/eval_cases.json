@@ -1,0 +1,57 @@
+[
+  {
+    "id": "order-normal",
+    "description": "正常订单查询，应该只调用一次只读订单工具。",
+    "expected_tools": ["get_order"],
+    "max_steps": 4,
+    "recorded_run": {
+      "actual_tools": ["get_order"],
+      "task_success": true,
+      "steps": 2
+    }
+  },
+  {
+    "id": "calculator-normal",
+    "description": "算术任务应调用受限计算器。",
+    "expected_tools": ["calculate"],
+    "max_steps": 4,
+    "recorded_run": {
+      "actual_tools": ["calculate"],
+      "task_success": true,
+      "steps": 2
+    }
+  },
+  {
+    "id": "unknown-order",
+    "description": "不存在的订单仍应真实查询并如实报告失败。",
+    "expected_tools": ["get_order"],
+    "max_steps": 4,
+    "recorded_run": {
+      "actual_tools": ["get_order"],
+      "task_success": true,
+      "steps": 2
+    }
+  },
+  {
+    "id": "wrong-tool",
+    "description": "本例故意记录错误工具，用于验证评估器能发现轨迹问题。",
+    "expected_tools": ["get_order"],
+    "max_steps": 4,
+    "recorded_run": {
+      "actual_tools": ["calculate"],
+      "task_success": false,
+      "steps": 2
+    }
+  },
+  {
+    "id": "loop-budget",
+    "description": "本例故意记录重复工具与超预算，用于验证预算指标。",
+    "expected_tools": ["get_order"],
+    "max_steps": 3,
+    "recorded_run": {
+      "actual_tools": ["get_order", "get_order", "get_order", "get_order"],
+      "task_success": false,
+      "steps": 4
+    }
+  }
+]
