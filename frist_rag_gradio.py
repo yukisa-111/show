@@ -1,19 +1,16 @@
 """最小 RAG 的 Gradio 可视化界面：问题专区（默认启用，优先检索）+ 知识库选择 → 提问 → 对话 + 检索详情。"""
 
 import argparse
-import shutil
 import sys
 from pathlib import Path
 
 import gradio as gr
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import frist_rag as fr  # noqa: E402
+import rag as fr  # noqa: E402
+from rag_services import RagService, save_upload_paths  # noqa: E402
 
-# 已加载知识库的内存缓存：label -> {"embed","chat","index","info"}
-_LOADED: dict[str, dict] = {}
-# 问题专区内存缓存：{"embed","index","files","signature"}
-_ZONE: dict | None = None
+_SERVICE = RagService()
 
 STATUS_TEMPLATE = (
     "**当前知识库**：`{label}`  \n"
@@ -31,72 +28,19 @@ USAGE_TEMPLATE = (
 
 
 def kb_labels() -> list[str]:
-    return [p.relative_to(fr.DATA_DIR).as_posix() for p in fr.list_knowledge_files()]
-
-
-def _kb_path(label: str) -> Path:
-    for p in fr.list_knowledge_files():
-        if p.relative_to(fr.DATA_DIR).as_posix() == label:
-            return p
-    raise FileNotFoundError(f"未在知识库目录找到知识库: {label}（目录: {fr.DATA_DIR}）")
+    return [item["label"] for item in _SERVICE.kb_list()]
 
 
 def load_kb(label: str) -> str:
     """加载（或复用内存缓存）知识库，返回状态 Markdown。"""
     if not label:
         return "请先选择一个知识库。"
-
-    if label in _LOADED:
-        info = _LOADED[label]["info"]
-        return STATUS_TEMPLATE.format(**info, source="内存缓存")
-
     try:
-        path = _kb_path(label)
-        cache_file = fr.cache_path_for(path)
-        had_cache = cache_file.exists()
-        embed_model = fr.get_model("qwen3.7-text-embedding-flash")
-        index, meta = fr.load_file_index(embed_model, path)
-        chat_model = fr.get_model("deepseek-flash")
-
-        if meta["from_cache"]:
-            source_note = "命中缓存，已跳过文本提取"
-        elif had_cache:
-            source_note = "校验旧缓存后直接复用向量"
-        else:
-            source_note = "本次新建向量"
-
-        info = {
-            "label": label,
-            "chars": meta["chars"],
-            "chunks": meta["chunks"],
-            "vectors": len(index),
-            "dims": len(index[0]["embedding"]) if index else 0,
-            "model": embed_model.model_name,
-            "chat": chat_model.model_name,
-            "top_k": fr.TOP_K,
-            "threshold": fr.SIMILARITY_THRESHOLD,
-        }
-        _LOADED[label] = {
-            "embed": embed_model,
-            "chat": chat_model,
-            "index": index,
-            "info": info,
-        }
-        return STATUS_TEMPLATE.format(**info, source=source_note)
+        state = _SERVICE.load_kb(label)
+        source = "内存缓存" if state["from_memory"] else state["info"]["source_note"]
+        return STATUS_TEMPLATE.format(**state["info"], source=source)
     except Exception as exc:  # 界面里把错误显示出来，而不是让回调静默失败
         return f"❌ 加载失败：`{type(exc).__name__}: {exc}`"
-
-
-def _zone_signature() -> tuple:
-    """问题专区文件的指纹（文件名 + 大小 + 修改时间），用于判断是否需要重建索引。"""
-    sig = []
-    for p in fr.list_question_zone_files():
-        try:
-            st = p.stat()
-            sig.append((p.relative_to(fr.QUESTION_ZONE_DIR).as_posix(), st.st_size, st.st_mtime_ns))
-        except OSError:
-            continue
-    return tuple(sig)
 
 
 def zone_status_md() -> str:
@@ -111,9 +55,10 @@ def zone_status_md() -> str:
             size = p.stat().st_size / 1024
             lines.append(f"- `{p.relative_to(fr.DATA_DIR).as_posix()}`（{size:.1f} KB · {cached}）")
     lines.append("")
-    if _ZONE and _ZONE.get("index"):
+    zone = _SERVICE.zone_info()
+    if zone["loaded"]:
         lines.append(
-            f"索引状态：已加载 {len(_ZONE['index'])} 块（来自 {len(_ZONE['files'])} 个文件：{'、'.join(_ZONE['files'])}）；"
+            f"索引状态：已加载 {zone['chunks']} 块（来自 {len(zone['loaded_files'])} 个文件：{'、'.join(zone['loaded_files'])}）；"
             f"检索参数 Top-{fr.QUESTION_ZONE_TOP_K}、阈值 {fr.QUESTION_ZONE_THRESHOLD}"
         )
     else:
@@ -123,53 +68,21 @@ def zone_status_md() -> str:
 
 def ensure_zone_loaded() -> dict:
     """加载（或复用内存缓存）问题专区联合索引；目录内容变化时自动重建。"""
-    global _ZONE
-
-    files = fr.list_question_zone_files()
-    signature = _zone_signature()
-    if _ZONE is not None and _ZONE.get("signature") == signature:
-        return _ZONE
-
-    embed_model = fr.get_model("qwen3.7-text-embedding-flash")
-    index = fr.build_question_zone_index(embed_model, files) if files else []
-    _ZONE = {
-        "embed": embed_model,
-        "index": index,
-        "files": [p.name for p in files],
-        "signature": signature,
-    }
-    return _ZONE
+    return _SERVICE.zone_state()
 
 
 def add_zone_files(uploads) -> tuple[str, None]:
     """把上传的试卷 / 题库文件保存进问题专区目录并重建索引；返回 (状态 Markdown, 清空上传框)。"""
-    global _ZONE
-
     if not uploads:
         return zone_status_md() + "\n\n_请先选择要上传的文件。_", None
     if isinstance(uploads, (str, Path)):
         uploads = [uploads]
 
-    fr.QUESTION_ZONE_DIR.mkdir(parents=True, exist_ok=True)
-    saved: list[str] = []
-    failed: list[str] = []
-    for item in uploads:
-        src = Path(getattr(item, "name", item))
-        suffix = src.suffix.lower()
-        if suffix not in fr.SUPPORTED_SUFFIXES:
-            failed.append(f"{src.name}（不支持的类型 {suffix or '无后缀'}）")
-            continue
-        dst = fr.QUESTION_ZONE_DIR / src.name
-        try:
-            if src.resolve() != dst.resolve():
-                shutil.copy2(src, dst)
-            saved.append(src.name)
-        except OSError as exc:
-            failed.append(f"{src.name}（{exc}）")
+    saved, failed = save_upload_paths(uploads, fr.QUESTION_ZONE_DIR)
 
     notes: list[str] = []
     if saved:
-        _ZONE = None  # 强制重新索引（未变化的文件仍命中各自的向量缓存，不会重复请求 embedding）
+        _SERVICE.invalidate_zone()  # 未变化的文件仍命中各自的向量缓存，不会重复请求 embedding
         try:
             state = ensure_zone_loaded()
             notes.append(
@@ -197,19 +110,6 @@ def _hit_markdown(rank: int, hit: dict, zone: bool = False) -> list[str]:
     return [head, "", "**库中原文**：", "", quote, ""]
 
 
-def format_hits(question: str, hits: list[dict]) -> str:
-    """仅展示知识库命中（保留原接口）。"""
-    if not hits:
-        return (
-            f"**问题**：{question}\n\n"
-            f"未检索到相似度 ≥ {fr.SIMILARITY_THRESHOLD} 的片段，已拒答。"
-        )
-    lines = [f"**问题**：{question}", ""]
-    for rank, hit in enumerate(hits, start=1):
-        lines.extend(_hit_markdown(rank, hit))
-    return "\n".join(lines)
-
-
 def format_detail(
     question: str,
     zone_hits: list[dict],
@@ -217,11 +117,14 @@ def format_detail(
     zone_enabled: bool = True,
     zone_message: str | None = None,
     resolved_note: str | None = None,
+    tool_note: str | None = None,
 ) -> str:
     """检索详情：问题专区命中（优先） + 知识库命中，均显示原文与相似度。"""
     lines = [f"**问题**：{question}", ""]
     if resolved_note:
         lines.extend([resolved_note, ""])
+    if tool_note:
+        lines.extend(["## Agent 工具调用", "", tool_note, ""])
     lines.extend(["## 一、问题专区（优先检索）", ""])
     if not zone_enabled:
         lines.append("_问题专区已关闭，本次未参与检索。_")
@@ -253,16 +156,37 @@ def ask(zone_enabled: bool, label: str, question: str, history: list[dict] | Non
         return history, "", "_请输入问题后再发送。_", zone_status_md()
 
     try:
-        if label not in _LOADED:
-            status = load_kb(label)
-            if label not in _LOADED:
-                return history, question, status, zone_status_md()
-        state = _LOADED[label]
+        if not label:
+            return history, question, load_kb(label), zone_status_md()
+        try:
+            state = _SERVICE.load_kb(label)
+        except Exception as exc:
+            return history, question, f"❌ 加载失败：`{type(exc).__name__}: {exc}`", zone_status_md()
 
-        # 0) 多轮解析：结合上文补全没有主语的追问；无法确定指代对象时直接追问用户
-        resolved = fr.resolve_question(state["chat"], question, history)
-        if resolved["type"] == "clarify":
-            clarify = resolved["question"]
+        # 1) 先准备问题专区索引（默认启用）；具体检索由 Agent 通过工具申请
+        zone_message: str | None = None
+        zone_state: dict | None = None
+        if zone_enabled:
+            try:
+                zone_state = ensure_zone_loaded()
+                if not zone_state["index"]:
+                    zone_message = "_问题专区暂无可用文件（可在上方上传试卷）。_"
+            except Exception as exc:
+                zone_message = f"⚠️ 问题专区加载失败：`{type(exc).__name__}: {exc}`，本次仅用知识库回答。"
+
+        # 2) Agent：问题 → 申请调用工具 → 白名单校验/执行 → 工具结果回传 → 输出
+        agent_result = fr.run_agent(
+            state["chat"],
+            question,
+            history,
+            state["index"],
+            state["embed"],
+            zone_index=zone_state["index"] if zone_state else None,
+            zone_enabled=zone_enabled,
+        )
+        resolved = agent_result["resolved"]
+        if agent_result["clarify"]:
+            clarify = agent_result["answer"]
             history.append({"role": "user", "content": question})
             history.append({"role": "assistant", "content": clarify})
             detail = (
@@ -276,31 +200,15 @@ def ask(zone_enabled: bool, label: str, question: str, history: list[dict] | Non
         resolved_note = (
             f"_已结合上文理解为：**{search_question}**_" if resolved["type"] == "rewrite" else None
         )
-
-        # 1) 问题专区：默认启用，先检索；失败或为空时给出提示，不影响知识库回答
-        zone_hits: list[dict] = []
-        zone_message: str | None = None
-        zone_state: dict | None = None
-        if zone_enabled:
-            try:
-                zone_state = ensure_zone_loaded()
-                if not zone_state["index"]:
-                    zone_message = "_问题专区暂无可用文件（可在上方上传试卷）。_"
-            except Exception as exc:
-                zone_message = f"⚠️ 问题专区加载失败：`{type(exc).__name__}: {exc}`，本次仅用知识库回答。"
-
-        # 2) 用补全后的独立问题向量化一次，依次在问题专区、知识库上做相似度检索
-        q_vec = fr.embed_question(state["embed"], search_question)
-        if zone_state and zone_state["index"]:
-            zone_hits = fr.score_index(
-                zone_state["index"], q_vec, fr.QUESTION_ZONE_TOP_K, fr.QUESTION_ZONE_THRESHOLD
+        zone_hits = agent_result["zone_hits"]
+        main_hits = agent_result["main_hits"]
+        answer = agent_result["answer"]
+        tool_note = None
+        if agent_result["tool_trace"]:
+            tool_note = "\n".join(
+                f"- `{step['name']}` → {step['count']} 条" if step["ok"] else f"- `{step['name']}` → 失败：{step['error']}"
+                for step in agent_result["tool_trace"]
             )
-        main_hits = fr.score_index(state["index"], q_vec)
-        zone_texts = {h["text"].strip() for h in zone_hits}
-        main_hits = [h for h in main_hits if h["text"].strip() not in zone_texts]
-
-        # 3) 合并证据生成回答：问题专区优先，知识库补充
-        answer = fr.generate_answer(state["chat"], search_question, main_hits, zone_hits=zone_hits)
         detail = format_detail(
             question,
             zone_hits,
@@ -308,6 +216,7 @@ def ask(zone_enabled: bool, label: str, question: str, history: list[dict] | Non
             zone_enabled=zone_enabled,
             zone_message=zone_message,
             resolved_note=resolved_note,
+            tool_note=tool_note,
         )
     except Exception as exc:
         answer = f"调用失败：{type(exc).__name__}: {exc}"

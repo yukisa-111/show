@@ -24,7 +24,17 @@ D:\frist_rag\
 ├── qwen.env                # 向量模型配置（qwen3.7-text-embedding-flash）
 ├── qwen1.env               # 备用 env（复制自原项目）
 ├── .venv\                  # Python 虚拟环境（从原项目复制，可独立运行）
-├── frist_rag.py            # 核心：读取/切块/向量化/检索/生成（命令行入口）
+├── rag\                    # 可导入的 RAG 核心包
+│   ├── __init__.py         # 包导出入口：import rag
+│   ├── config.py           # 路径、阈值、批次与限流参数
+│   ├── documents.py        # txt / md / docx / pdf 读取与切块
+│   ├── store.py            # 模型配置、embedding、向量缓存与索引
+│   ├── conversation.py     # 多轮追问补全与追问判定
+│   ├── agent.py            # Agent 工具申请、白名单校验与回答生成
+│   ├── tools.py            # 示例工具 Tools / sum_scores
+│   └── cli.py              # 命令行入口
+├── frist_rag.py            # 兼容入口：重导出 rag，并保留命令行启动
+├── rag_services.py         # Web / Gradio 共用的服务层
 ├── frist_rag_web.py        # 轻量 Web 后端（FastAPI）
 ├── frist_rag_web.html      # Web 前端页面（原生单文件）
 ├── frist_rag_gradio.py     # Gradio 界面（备用入口）
@@ -60,3 +70,32 @@ cd /d D:\frist_rag
 ```
 
 Windows 下也可以直接双击 `start_web.bat`。
+
+## 作为 Python 包导入
+
+在项目根目录或把项目根目录加入 `sys.path` 后，可以直接导入 `rag`：
+
+```python
+import rag
+
+embed_model = rag.get_model("qwen3.7-text-embedding-flash")
+chat_model = rag.get_model("deepseek-flash")
+
+source = rag.DATA_DIR / "question" / "习概简答题库.txt"
+index, info = rag.load_file_index(embed_model, source)
+result = rag.run_agent(
+    chat_model, "简述四个自信的内容", [], index, embed_model, zone_enabled=False
+)
+
+print(info["chunks"], result["answer"])
+```
+
+也可以按模块导入：
+
+```python
+from rag.documents import extract_text, chunk_text
+from rag.store import load_file_index
+from rag.agent import run_agent
+```
+
+旧的 `import frist_rag` 写法仍然兼容。

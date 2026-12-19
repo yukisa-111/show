@@ -610,6 +610,15 @@
       lines.push('<div class="banner banner-clarify">上下文不足，已转为追问，未触发检索。</div>');
     }
 
+    if (resp.tool_trace && resp.tool_trace.length) {
+      const calls = resp.tool_trace.map((t) => {
+        const status = t.ok ? `${t.count} 条` : `失败：${t.error || "未知错误"}`;
+        return `${t.name} → ${status}`;
+      }).join("；");
+      lines.push('<div class="detail-sec"><span class="sec-dot s"></span>Agent 工具调用</div>');
+      lines.push(`<div class="empty-note">${esc(calls)}</div>`);
+    }
+
     lines.push('<div class="detail-sec"><span class="sec-dot q"></span>一、问题专区（优先检索）</div>');
     if (!resp.zone_enabled) {
       lines.push('<div class="empty-note">问题专区已关闭，本次未参与检索。</div>');
