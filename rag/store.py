@@ -419,6 +419,11 @@ def embed_question(embed_model: "model", question: str) -> list[float]:
     return embed_texts(embed_model, [question])[0]
 
 
+def retrieve(embed_model: "model", index: list[dict], question: str) -> list[dict]:
+    """问题向量化 → 余弦相似度排序 → 阈值过滤后取 Top-K（每条含页码 page）。"""
+    return score_index(index, embed_question(embed_model, question))
+
+
 def score_index(
     index: list[dict],
     q_vec: list[float],

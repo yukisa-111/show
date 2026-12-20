@@ -117,14 +117,11 @@ def format_detail(
     zone_enabled: bool = True,
     zone_message: str | None = None,
     resolved_note: str | None = None,
-    tool_note: str | None = None,
 ) -> str:
     """检索详情：问题专区命中（优先） + 知识库命中，均显示原文与相似度。"""
     lines = [f"**问题**：{question}", ""]
     if resolved_note:
         lines.extend([resolved_note, ""])
-    if tool_note:
-        lines.extend(["## Agent 工具调用", "", tool_note, ""])
     lines.extend(["## 一、问题专区（优先检索）", ""])
     if not zone_enabled:
         lines.append("_问题专区已关闭，本次未参与检索。_")
@@ -163,30 +160,10 @@ def ask(zone_enabled: bool, label: str, question: str, history: list[dict] | Non
         except Exception as exc:
             return history, question, f"❌ 加载失败：`{type(exc).__name__}: {exc}`", zone_status_md()
 
-        # 1) 先准备问题专区索引（默认启用）；具体检索由 Agent 通过工具申请
-        zone_message: str | None = None
-        zone_state: dict | None = None
-        if zone_enabled:
-            try:
-                zone_state = ensure_zone_loaded()
-                if not zone_state["index"]:
-                    zone_message = "_问题专区暂无可用文件（可在上方上传试卷）。_"
-            except Exception as exc:
-                zone_message = f"⚠️ 问题专区加载失败：`{type(exc).__name__}: {exc}`，本次仅用知识库回答。"
-
-        # 2) Agent：问题 → 申请调用工具 → 白名单校验/执行 → 工具结果回传 → 输出
-        agent_result = fr.run_agent(
-            state["chat"],
-            question,
-            history,
-            state["index"],
-            state["embed"],
-            zone_index=zone_state["index"] if zone_state else None,
-            zone_enabled=zone_enabled,
-        )
-        resolved = agent_result["resolved"]
-        if agent_result["clarify"]:
-            clarify = agent_result["answer"]
+        # 0) 多轮解析：结合上文补全没有主语的追问；无法确定指代对象时直接追问用户
+        resolved = fr.resolve_question(state["chat"], question, history)
+        if resolved["type"] == "clarify":
+            clarify = resolved["question"]
             history.append({"role": "user", "content": question})
             history.append({"role": "assistant", "content": clarify})
             detail = (
@@ -200,15 +177,31 @@ def ask(zone_enabled: bool, label: str, question: str, history: list[dict] | Non
         resolved_note = (
             f"_已结合上文理解为：**{search_question}**_" if resolved["type"] == "rewrite" else None
         )
-        zone_hits = agent_result["zone_hits"]
-        main_hits = agent_result["main_hits"]
-        answer = agent_result["answer"]
-        tool_note = None
-        if agent_result["tool_trace"]:
-            tool_note = "\n".join(
-                f"- `{step['name']}` → {step['count']} 条" if step["ok"] else f"- `{step['name']}` → 失败：{step['error']}"
-                for step in agent_result["tool_trace"]
+
+        # 1) 问题专区：默认启用，先检索；失败或为空时给出提示，不影响知识库回答
+        zone_hits: list[dict] = []
+        zone_message: str | None = None
+        zone_state: dict | None = None
+        if zone_enabled:
+            try:
+                zone_state = ensure_zone_loaded()
+                if not zone_state["index"]:
+                    zone_message = "_问题专区暂无可用文件（可在上方上传试卷）。_"
+            except Exception as exc:
+                zone_message = f"⚠️ 问题专区加载失败：`{type(exc).__name__}: {exc}`，本次仅用知识库回答。"
+
+        # 2) 用补全后的独立问题向量化一次，依次在问题专区、知识库上做相似度检索
+        q_vec = fr.embed_question(state["embed"], search_question)
+        if zone_state and zone_state["index"]:
+            zone_hits = fr.score_index(
+                zone_state["index"], q_vec, fr.QUESTION_ZONE_TOP_K, fr.QUESTION_ZONE_THRESHOLD
             )
+        main_hits = fr.score_index(state["index"], q_vec)
+        zone_texts = {h["text"].strip() for h in zone_hits}
+        main_hits = [h for h in main_hits if h["text"].strip() not in zone_texts]
+
+        # 3) 合并证据生成回答：问题专区优先，知识库补充
+        answer = fr.generate_answer(state["chat"], search_question, main_hits, zone_hits=zone_hits)
         detail = format_detail(
             question,
             zone_hits,
@@ -216,7 +209,6 @@ def ask(zone_enabled: bool, label: str, question: str, history: list[dict] | Non
             zone_enabled=zone_enabled,
             zone_message=zone_message,
             resolved_note=resolved_note,
-            tool_note=tool_note,
         )
     except Exception as exc:
         answer = f"调用失败：{type(exc).__name__}: {exc}"

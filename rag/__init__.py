@@ -3,21 +3,14 @@
 常用入口：
     import rag
     rag.get_model("deepseek-flash")
-    rag.run_agent(...)
+    rag.generate_answer(...)
 
 或按模块导入：
     from rag.documents import extract_text, chunk_text
     from rag.store import get_model, load_file_index
-    from rag.agent import run_agent
+    from rag.generation import generate_answer
 """
 
-from .agent import (
-    AGENT_TOOLS,
-    AGENT_TOOL_WHITELIST,
-    _dedupe_hits,
-    _execute_agent_tool,
-    run_agent,
-)
 from .cli import choose_knowledge_file, main
 from .config import (
     CHUNK_MAX_CHARS,
@@ -64,6 +57,7 @@ from .documents import (
     split_long_text,
     split_qa_chunks,
 )
+from .generation import generate_answer
 from .store import (
     _cache_payload,
     _classify_embed_failure,
@@ -82,6 +76,7 @@ from .store import (
     list_question_zone_files,
     load_file_index,
     model,
+    retrieve,
     score_index,
 )
 from .tools import Tools, sum_scores
@@ -101,8 +96,7 @@ __all__ = [
     "split_exam_chunks", "chunk_pages", "chunk_text", "mathscore",
     "cache_path_for", "list_question_zone_files", "chunk_question_text",
     "build_question_zone_index", "model", "embed_texts", "get_model", "cosine",
-    "build_or_load_index", "load_file_index", "embed_question", "score_index",
-    "Tools", "sum_scores", "resolve_question",
-    "AGENT_TOOL_WHITELIST", "AGENT_TOOLS", "run_agent",
+    "build_or_load_index", "load_file_index", "embed_question", "retrieve", "score_index",
+    "Tools", "sum_scores", "resolve_question", "generate_answer",
     "list_knowledge_files", "choose_knowledge_file", "main",
 ]

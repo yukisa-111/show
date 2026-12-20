@@ -3,15 +3,25 @@
 import argparse
 from pathlib import Path
 
-from .agent import run_agent
-from .config import CONTEXT_TURNS, DATA_DIR, QUESTION_ZONE_DIR, SUPPORTED_SUFFIXES
+from .config import (
+    CONTEXT_TURNS,
+    DATA_DIR,
+    QUESTION_ZONE_DIR,
+    QUESTION_ZONE_THRESHOLD,
+    QUESTION_ZONE_TOP_K,
+    SUPPORTED_SUFFIXES,
+)
+from .conversation import resolve_question
+from .generation import generate_answer
 from .store import (
     build_question_zone_index,
     cache_path_for,
+    embed_question,
     get_model,
     list_knowledge_files,
     list_question_zone_files,
     load_file_index,
+    score_index,
 )
 
 def choose_knowledge_file() -> Path:
@@ -102,40 +112,47 @@ def main(argv: list[str] | None = None):
             break
 
         try:
-            # Agent 主流程：模型主动申请工具 → 白名单校验/执行 → 工具结果回传 → 模型输出
-            agent_result = run_agent(
-                chat_model,
-                question,
-                history,
-                index,
-                embed_model,
-                zone_index=zone_index,
-                zone_enabled=not args.no_question_zone,
-            )
-            if agent_result["clarify"]:
-                print("追问:", agent_result["answer"])
-            else:
-                if agent_result["resolved"]["type"] == "rewrite":
-                    print("结合上文理解为:", agent_result["resolved"]["question"])
-                for step in agent_result["tool_trace"]:
-                    status = f"{step['count']} 条" if step["ok"] else f"失败: {step['error']}"
-                    print(f"Agent 申请工具: {step['name']} → {status}")
-                zone_hits = agent_result["zone_hits"]
-                hits = agent_result["main_hits"]
-                if not args.no_question_zone:
-                    zone_summary = " / ".join(
-                        f"[{h['id']}·{h.get('source', '')}"
-                        f"{'·p' + str(h['page']) if h.get('page') is not None else ''}] {h['score']:.3f}"
-                        for h in zone_hits
-                    )
-                    print("问题专区检索:", zone_summary or "无（低于阈值）")
-                summary = " / ".join(
-                    f"[{h['id']}{'·p' + str(h['page']) if h.get('page') is not None else ''}] {h['score']:.3f}"
-                    for h in hits
+            # 多轮解析：结合上文补全无主语追问；无法确定指代时直接追问用户
+            resolved = resolve_question(chat_model, question, history)
+            if resolved["type"] == "clarify":
+                clarify = resolved["question"]
+                print("追问:", clarify)
+                history.extend(
+                    [
+                        {"role": "user", "content": question},
+                        {"role": "assistant", "content": clarify},
+                    ]
                 )
-                print("知识库检索:", summary or "无（低于阈值）")
-                print("回答:", agent_result["answer"])
-            answer = agent_result["answer"]
+                history = history[-CONTEXT_TURNS:]
+                continue
+            search_question = resolved["question"]
+            if resolved["type"] == "rewrite":
+                print("结合上文理解为:", search_question)
+
+            q_vec = embed_question(embed_model, search_question)
+            zone_hits = (
+                score_index(zone_index, q_vec, QUESTION_ZONE_TOP_K, QUESTION_ZONE_THRESHOLD)
+                if zone_index
+                else []
+            )
+            hits = score_index(index, q_vec)
+            zone_texts = {h["text"].strip() for h in zone_hits}
+            hits = [h for h in hits if h["text"].strip() not in zone_texts]
+
+            if zone_index:
+                zone_summary = " / ".join(
+                    f"[{h['id']}·{h.get('source', '')}"
+                    f"{'·p' + str(h['page']) if h.get('page') is not None else ''}] {h['score']:.3f}"
+                    for h in zone_hits
+                )
+                print("问题专区检索:", zone_summary or "无（低于阈值）")
+            summary = " / ".join(
+                f"[{h['id']}{'·p' + str(h['page']) if h.get('page') is not None else ''}] {h['score']:.3f}"
+                for h in hits
+            )
+            print("知识库检索:", summary or "无（低于阈值）")
+            answer = generate_answer(chat_model, search_question, hits, zone_hits=zone_hits)
+            print("回答:", answer)
             history.extend(
                 [
                     {"role": "user", "content": question},

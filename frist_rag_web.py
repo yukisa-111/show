@@ -66,7 +66,27 @@ def _ask(req: "AskReq") -> dict:
         state = _SERVICE.load_kb(req.label)
         kb_info = state["info"]
 
-        # 1) 先准备问题专区索引（默认启用）；具体检索由 Agent 通过工具申请
+        # 0) 多轮解析：补全无主语追问，或无法确定指代时直接追问用户
+        resolved = fr.resolve_question(state["chat"], question, history)
+        if resolved["type"] == "clarify":
+            clarify = resolved["question"]
+            return {
+                "ok": True,
+                "answer": clarify,
+                "clarify": True,
+                "resolved": {"type": "clarify", "question": clarify},
+                "zone_enabled": req.zone_enabled,
+                "zone_hits": [],
+                "main_hits": [],
+                "zone_message": None,
+                "kb": req.label,
+                "kb_info": kb_info,
+            }
+
+        search_question = resolved["question"]
+
+        # 1) 问题专区：默认启用，先检索；失败或为空时给出提示，不影响知识库回答
+        zone_hits: list[dict] = []
         zone_message: str | None = None
         zone_state: dict | None = None
         if req.zone_enabled:
@@ -77,25 +97,26 @@ def _ask(req: "AskReq") -> dict:
             except Exception as exc:
                 zone_message = f"问题专区加载失败：{type(exc).__name__}: {exc}，本次仅用知识库回答。"
 
-        # 2) Agent：问题 → 申请调用工具 → 白名单校验/执行 → 工具结果回传 → 输出
-        agent_result = fr.run_agent(
-            state["chat"],
-            question,
-            history,
-            state["index"],
-            state["embed"],
-            zone_index=zone_state["index"] if zone_state else None,
-            zone_enabled=req.zone_enabled,
-        )
+        # 2) 用补全后的独立问题向量化一次，依次在问题专区、知识库检索
+        q_vec = fr.embed_question(state["embed"], search_question)
+        if zone_state and zone_state["index"]:
+            zone_hits = fr.score_index(
+                zone_state["index"], q_vec, fr.QUESTION_ZONE_TOP_K, fr.QUESTION_ZONE_THRESHOLD
+            )
+        main_hits = fr.score_index(state["index"], q_vec)
+        zone_texts = {h["text"].strip() for h in zone_hits}
+        main_hits = [h for h in main_hits if h["text"].strip() not in zone_texts]
+
+        # 3) 合并证据生成回答：问题专区优先，知识库补充
+        answer = fr.generate_answer(state["chat"], search_question, main_hits, zone_hits=zone_hits)
         return {
             "ok": True,
-            "answer": agent_result["answer"],
-            "clarify": agent_result["clarify"],
-            "resolved": agent_result["resolved"],
+            "answer": answer,
+            "clarify": False,
+            "resolved": resolved,
             "zone_enabled": req.zone_enabled,
-            "zone_hits": [_hit_out(h, zone=True) for h in agent_result["zone_hits"]],
-            "main_hits": [_hit_out(h) for h in agent_result["main_hits"]],
-            "tool_trace": agent_result["tool_trace"],
+            "zone_hits": [_hit_out(h, zone=True) for h in zone_hits],
+            "main_hits": [_hit_out(h) for h in main_hits],
             "zone_message": zone_message,
             "kb": req.label,
             "kb_info": kb_info,

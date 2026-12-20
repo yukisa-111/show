@@ -30,7 +30,7 @@ D:\frist_rag\
 │   ├── documents.py        # txt / md / docx / pdf 读取与切块
 │   ├── store.py            # 模型配置、embedding、向量缓存与索引
 │   ├── conversation.py     # 多轮追问补全与追问判定
-│   ├── agent.py            # Agent 工具申请、白名单校验与回答生成
+│   ├── generation.py       # 依据检索证据生成带引用的回答
 │   ├── tools.py            # 示例工具 Tools / sum_scores
 │   └── cli.py              # 命令行入口
 ├── frist_rag.py            # 兼容入口：重导出 rag，并保留命令行启动
@@ -83,11 +83,12 @@ chat_model = rag.get_model("deepseek-flash")
 
 source = rag.DATA_DIR / "question" / "习概简答题库.txt"
 index, info = rag.load_file_index(embed_model, source)
-result = rag.run_agent(
-    chat_model, "简述四个自信的内容", [], index, embed_model, zone_enabled=False
-)
+question = "简述四个自信的内容"
+q_vec = rag.embed_question(embed_model, question)
+hits = rag.score_index(index, q_vec)
+answer = rag.generate_answer(chat_model, question, hits)
 
-print(info["chunks"], result["answer"])
+print(info["chunks"], answer)
 ```
 
 也可以按模块导入：
@@ -95,7 +96,7 @@ print(info["chunks"], result["answer"])
 ```python
 from rag.documents import extract_text, chunk_text
 from rag.store import load_file_index
-from rag.agent import run_agent
+from rag.generation import generate_answer
 ```
 
 旧的 `import frist_rag` 写法仍然兼容。

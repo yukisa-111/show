@@ -2,7 +2,7 @@
 
 推荐使用：
     import rag
-    from rag import get_model, load_file_index, run_agent
+    from rag import get_model, load_file_index, generate_answer
 
 命令行仍可运行：
     python frist_rag.py [path]
